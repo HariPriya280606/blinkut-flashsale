@@ -1,0 +1,349 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: blinkut-postgres
+    environment:
+      POSTGRES_USER: ${PGUSER:-blinkut}
+      POSTGRES_PASSWORD: ${PGPASSWORD:-blinkut_pass}
+      POSTGRES_DB: ${PGDATABASE:-blinkut}
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./db/migrations/001_init.sql:/docker-entrypoint-initdb.d/001_init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${PGUSER:-blinkut} -d ${PGDATABASE:-blinkut}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: blinkut-redis
+    command: ["redis-server", "--appendonly", "no", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru"]
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redpanda:
+    image: docker.redpanda.com/redpandadata/redpanda:v24.2.7
+    container_name: blinkut-redpanda
+    command:
+      - redpanda
+      - start
+      - --kafka-addr internal://0.0.0.0:9092,external://0.0.0.0:19092
+      - --advertise-kafka-addr internal://redpanda:9092,external://localhost:19092
+      - --pandaproxy-addr internal://0.0.0.0:8082,external://0.0.0.0:18082
+      - --advertise-pandaproxy-addr internal://redpanda:8082,external://localhost:18082
+      - --schema-registry-addr internal://0.0.0.0:8081,external://0.0.0.0:18081
+      - --rpc-addr redpanda:33145
+      - --advertise-rpc-addr redpanda:33145
+      - --mode dev-container
+      - --smp 1
+      - --memory 512M
+      - --default-log-level=warn
+    ports:
+      - "19092:19092"
+      - "18082:18082"
+    healthcheck:
+      test: ["CMD-SHELL", "rpk cluster health | grep -E 'Healthy:.+true' || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  redpanda-init:
+    image: docker.redpanda.com/redpandadata/redpanda:v24.2.7
+    depends_on:
+      redpanda:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        rpk topic create inventory.events orders.events payments.events --partitions 6 --replicas 1 --brokers redpanda:9092 || true
+        rpk topic create dlq.catalog dlq.checkout dlq.notifications --partitions 1 --replicas 1 --brokers redpanda:9092 || true
+        echo "Redpanda topics initialized"
+    restart: "no"
+
+  db-seed:
+    build:
+      context: .
+      dockerfile: services/inventory-service/Dockerfile
+    command: ["sh", "-c", "node db/migrate.js && node db/seed.js"]
+    environment:
+      DATABASE_URL: postgres://${PGUSER:-blinkut}:${PGPASSWORD:-blinkut_pass}@postgres:5432/${PGDATABASE:-blinkut}
+      SEED_STORE_COUNT: 500
+      SEED_UNITS_PER_SKU: 5
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  catalog-service:
+    build:
+      context: .
+      dockerfile: services/catalog-service/Dockerfile
+    environment:
+      NODE_ENV: production
+      CATALOG_SERVICE_PORT: 3001
+      DATABASE_URL: postgres://${PGUSER:-blinkut}:${PGPASSWORD:-blinkut_pass}@postgres:5432/${PGDATABASE:-blinkut}
+      REDIS_URL: redis://redis:6379
+      KAFKA_BROKERS: redpanda:9092
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY:-blinkut_internal_service_key_2026}
+      LOG_FILE_DIR: /var/log/blinkut
+    volumes:
+      - blinkut-logs:/var/log/blinkut
+    ports:
+      - "3001:3001"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      redpanda-init:
+        condition: service_completed_successfully
+      db-seed:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:3001/health || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  inventory-service:
+    build:
+      context: .
+      dockerfile: services/inventory-service/Dockerfile
+    environment:
+      NODE_ENV: production
+      INVENTORY_SERVICE_PORT: 3002
+      DATABASE_URL: postgres://${PGUSER:-blinkut}:${PGPASSWORD:-blinkut_pass}@postgres:5432/${PGDATABASE:-blinkut}
+      KAFKA_BROKERS: redpanda:9092
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY:-blinkut_internal_service_key_2026}
+      ENABLE_EVAL_ENDPOINTS: ${ENABLE_EVAL_ENDPOINTS:-true}
+      RESERVATION_TTL_SECONDS: ${RESERVATION_TTL_SECONDS:-300}
+      LOG_FILE_DIR: /var/log/blinkut
+    volumes:
+      - blinkut-logs:/var/log/blinkut
+    ports:
+      - "3002:3002"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redpanda-init:
+        condition: service_completed_successfully
+      db-seed:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:3002/health || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  payment-service:
+    build:
+      context: .
+      dockerfile: services/payment-service/Dockerfile
+    environment:
+      NODE_ENV: production
+      PAYMENT_SERVICE_PORT: 3004
+      DATABASE_URL: postgres://${PGUSER:-blinkut}:${PGPASSWORD:-blinkut_pass}@postgres:5432/${PGDATABASE:-blinkut}
+      KAFKA_BROKERS: redpanda:9092
+      API_GATEWAY_URL: http://api-gateway:3000
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY:-blinkut_internal_service_key_2026}
+      PAYMENT_WEBHOOK_SECRET: ${PAYMENT_WEBHOOK_SECRET:-whsec_aiopen_r2_test}
+      PAYMENT_FAILURE_RATE: ${PAYMENT_FAILURE_RATE:-0.0}
+      PAYMENT_MIN_DELAY_MS: ${PAYMENT_MIN_DELAY_MS:-50}
+      PAYMENT_MAX_DELAY_MS: ${PAYMENT_MAX_DELAY_MS:-250}
+      LOG_FILE_DIR: /var/log/blinkut
+    volumes:
+      - blinkut-logs:/var/log/blinkut
+    ports:
+      - "3004:3004"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redpanda-init:
+        condition: service_completed_successfully
+      db-seed:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:3004/health || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  checkout-service:
+    build:
+      context: .
+      dockerfile: services/checkout-service/Dockerfile
+    environment:
+      NODE_ENV: production
+      CHECKOUT_SERVICE_PORT: 3003
+      DATABASE_URL: postgres://${PGUSER:-blinkut}:${PGPASSWORD:-blinkut_pass}@postgres:5432/${PGDATABASE:-blinkut}
+      KAFKA_BROKERS: redpanda:9092
+      CATALOG_SERVICE_URL: http://catalog-service:3001
+      INVENTORY_SERVICE_URL: http://inventory-service:3002
+      PAYMENT_SERVICE_URL: http://payment-service:3004
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY:-blinkut_internal_service_key_2026}
+      LOG_FILE_DIR: /var/log/blinkut
+    volumes:
+      - blinkut-logs:/var/log/blinkut
+    ports:
+      - "3003:3003"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      inventory-service:
+        condition: service_healthy
+      payment-service:
+        condition: service_healthy
+      redpanda-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:3003/health || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  notification-worker:
+    build:
+      context: .
+      dockerfile: services/notification-worker/Dockerfile
+    environment:
+      NODE_ENV: production
+      NOTIFICATION_WORKER_PORT: 3005
+      DATABASE_URL: postgres://${PGUSER:-blinkut}:${PGPASSWORD:-blinkut_pass}@postgres:5432/${PGDATABASE:-blinkut}
+      KAFKA_BROKERS: redpanda:9092
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY:-blinkut_internal_service_key_2026}
+      LOG_FILE_DIR: /var/log/blinkut
+    volumes:
+      - blinkut-logs:/var/log/blinkut
+    ports:
+      - "3005:3005"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redpanda-init:
+        condition: service_completed_successfully
+      db-seed:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:3005/health || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  ai-ops:
+    build:
+      context: .
+      dockerfile: services/ai-ops/Dockerfile
+    environment:
+      NODE_ENV: production
+      AIOPS_SERVICE_PORT: 3006
+      PROMETHEUS_URL: http://prometheus:9090
+      LOG_FILE_DIR: /var/log/blinkut
+      API_GATEWAY_URL: http://api-gateway:3000
+      CATALOG_SERVICE_URL: http://catalog-service:3001
+      INVENTORY_SERVICE_URL: http://inventory-service:3002
+      CHECKOUT_SERVICE_URL: http://checkout-service:3003
+      PAYMENT_SERVICE_URL: http://payment-service:3004
+      NOTIFICATION_WORKER_URL: http://notification-worker:3005
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY:-blinkut_internal_service_key_2026}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+    volumes:
+      - blinkut-logs:/var/log/blinkut:ro
+    ports:
+      - "3006:3006"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:3006/health || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  api-gateway:
+    build:
+      context: .
+      dockerfile: services/api-gateway/Dockerfile
+    environment:
+      NODE_ENV: production
+      API_GATEWAY_PORT: 3000
+      REDIS_URL: redis://redis:6379
+      CATALOG_SERVICE_URL: http://catalog-service:3001
+      INVENTORY_SERVICE_URL: http://inventory-service:3002
+      CHECKOUT_SERVICE_URL: http://checkout-service:3003
+      PAYMENT_SERVICE_URL: http://payment-service:3004
+      NOTIFICATION_WORKER_URL: http://notification-worker:3005
+      AIOPS_SERVICE_URL: http://ai-ops:3006
+      JWT_SECRET: ${JWT_SECRET:-blinkut_dev_jwt_secret_change_in_production_2026}
+      PAYMENT_WEBHOOK_SECRET: ${PAYMENT_WEBHOOK_SECRET:-whsec_aiopen_r2_test}
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY:-blinkut_internal_service_key_2026}
+      ENABLE_EVAL_ENDPOINTS: ${ENABLE_EVAL_ENDPOINTS:-true}
+      LOG_FILE_DIR: /var/log/blinkut
+    volumes:
+      - blinkut-logs:/var/log/blinkut
+    ports:
+      - "3000:3000"
+    depends_on:
+      redis:
+        condition: service_healthy
+      catalog-service:
+        condition: service_healthy
+      inventory-service:
+        condition: service_healthy
+      checkout-service:
+        condition: service_healthy
+      payment-service:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:3000/health || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    ports:
+      - "8080:80"
+    depends_on:
+      api-gateway:
+        condition: service_healthy
+
+  prometheus:
+    image: prom/prometheus:v2.55.0
+    container_name: blinkut-prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+    volumes:
+      - ./monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - promdata:/prometheus
+    ports:
+      - "9090:9090"
+
+  grafana:
+    image: grafana/grafana:11.3.0
+    container_name: blinkut-grafana
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-blinkut_admin}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafanadata:/var/lib/grafana
+    ports:
+      - "3007:3000"
+    depends_on:
+      - prometheus
+
+volumes:
+  pgdata:
+  promdata:
+  grafanadata:
+  blinkut-logs:

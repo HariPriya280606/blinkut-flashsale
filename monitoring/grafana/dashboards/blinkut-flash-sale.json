@@ -1,0 +1,105 @@
+{
+  "title": "Blinkut Flash Sale — RED & Zero-Oversell Dashboard",
+  "uid": "blinkut-flash-sale",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "5s",
+  "time": { "from": "now-15m", "to": "now" },
+  "panels": [
+    {
+      "id": 1,
+      "title": "Oversell Count (MUST BE 0)",
+      "type": "stat",
+      "gridPos": { "h": 4, "w": 6, "x": 0, "y": 0 },
+      "targets": [{ "expr": "inventory_oversell_count", "legendFormat": "oversell" }],
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "red", "value": 1 }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": 2,
+      "title": "Total Request Rate (RPS)",
+      "type": "stat",
+      "gridPos": { "h": 4, "w": 6, "x": 6, "y": 0 },
+      "targets": [{ "expr": "sum(rate(http_requests_total[1m]))", "legendFormat": "rps" }]
+    },
+    {
+      "id": 3,
+      "title": "Inventory Outbox Pending",
+      "type": "stat",
+      "gridPos": { "h": 4, "w": 6, "x": 12, "y": 0 },
+      "targets": [{ "expr": "inventory_outbox_pending_count", "legendFormat": "pending" }]
+    },
+    {
+      "id": 4,
+      "title": "Load Shedding (429/s)",
+      "type": "stat",
+      "gridPos": { "h": 4, "w": 6, "x": 18, "y": 0 },
+      "targets": [{ "expr": "sum(rate(gateway_load_shed_total[1m]))", "legendFormat": "shed/s" }]
+    },
+    {
+      "id": 5,
+      "title": "Request Rate by Service (RED - Rate)",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 4 },
+      "targets": [
+        { "expr": "sum by (service) (rate(http_requests_total[1m]))", "legendFormat": "{{service}}" }
+      ]
+    },
+    {
+      "id": 6,
+      "title": "Error Rate 4xx/5xx by Service (RED - Errors)",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 4 },
+      "targets": [
+        { "expr": "sum by (service, status_code) (rate(http_requests_total{status_code=~\"[45]..\"}[1m]))", "legendFormat": "{{service}} {{status_code}}" }
+      ]
+    },
+    {
+      "id": 7,
+      "title": "p95 Latency by Service (RED - Duration)",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 12 },
+      "targets": [
+        { "expr": "histogram_quantile(0.95, sum by (le, service) (rate(http_request_duration_seconds_bucket[1m])))", "legendFormat": "{{service}} p95" }
+      ]
+    },
+    {
+      "id": 8,
+      "title": "Inventory Reservations by Outcome",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 12 },
+      "targets": [
+        { "expr": "sum by (outcome) (rate(inventory_reservations_total[1m]))", "legendFormat": "{{outcome}}" }
+      ]
+    },
+    {
+      "id": 9,
+      "title": "Checkout Orders & Payment Outcomes",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 20 },
+      "targets": [
+        { "expr": "sum by (outcome) (checkout_orders_total)", "legendFormat": "order:{{outcome}}" },
+        { "expr": "sum by (outcome) (payments_processed_total)", "legendFormat": "pay:{{outcome}}" }
+      ]
+    },
+    {
+      "id": 10,
+      "title": "Gateway Load Shedding Reasons & Catalog Cache",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 20 },
+      "targets": [
+        { "expr": "sum by (reason) (rate(gateway_load_shed_total[1m]))", "legendFormat": "shed:{{reason}}" },
+        { "expr": "sum by (type) (rate(catalog_cache_hits_total[1m]))", "legendFormat": "cache:{{type}}" }
+      ]
+    }
+  ]
+}

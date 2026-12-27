@@ -1,0 +1,13 @@
+{
+  "name": "@blinkut/api-gateway",
+  "version": "1.0.0",
+  "main": "src/index.js",
+  "dependencies": {
+    "@blinkut/shared": "*",
+    "cors": "^2.8.5",
+    "express": "^4.21.1",
+    "js-yaml": "^4.1.0",
+    "swagger-ui-express": "^5.0.1",
+    "uuid": "^10.0.0"
+  }
+}

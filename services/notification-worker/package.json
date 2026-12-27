@@ -1,0 +1,9 @@
+{
+  "name": "@blinkut/notification-worker",
+  "version": "1.0.0",
+  "main": "src/index.js",
+  "dependencies": {
+    "@blinkut/shared": "*",
+    "express": "^4.21.1"
+  }
+}

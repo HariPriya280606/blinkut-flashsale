@@ -1,0 +1,16 @@
+{
+  "measured_at": "2026-12-27T16:04:12.933Z",
+  "target_rps": 100,
+  "achieved_rps": 102,
+  "total_requests": 2053,
+  "avg_response_time_ms": 88.1,
+  "p95_latency_ms": 501.74,
+  "unexpected_error_count": 0,
+  "unexpected_error_rate_pct": 0,
+  "initial_stock": 50,
+  "successful_reservations": 50,
+  "sold_out_409": 1437,
+  "load_shed_429": 0,
+  "checkouts_created": 50,
+  "oversell_count": 0
+}

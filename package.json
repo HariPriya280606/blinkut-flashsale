@@ -1,0 +1,33 @@
+{
+  "name": "blinkut-flash-sale",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Blinkut Flash Sale - Zero-Oversell Distributed Inventory Management System",
+  "workspaces": [
+    "shared",
+    "services/*"
+  ],
+  "scripts": {
+    "seed": "node db/seed.js",
+    "migrate": "node db/migrate.js",
+    "test": "node --test tests/unit/*.test.js",
+    "test:unit": "node --test tests/unit/*.test.js",
+    "test:integration": "node --test tests/integration/*.test.js",
+    "test:concurrency": "node --test tests/concurrency/*.test.js",
+    "test:all": "node --test tests/unit/*.test.js tests/integration/*.test.js tests/concurrency/*.test.js",
+    "start:gateway": "node services/api-gateway/src/index.js",
+    "start:catalog": "node services/catalog-service/src/index.js",
+    "start:inventory": "node services/inventory-service/src/index.js",
+    "start:checkout": "node services/checkout-service/src/index.js",
+    "start:payment": "node services/payment-service/src/index.js",
+    "start:notification": "node services/notification-worker/src/index.js",
+    "start:aiops": "node services/ai-ops/src/index.js",
+    "start:mcp": "node services/ai-ops/src/mcp-server.js"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "dependencies": {
+    "pg": "^8.13.1"
+  }
+}

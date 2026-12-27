@@ -1,0 +1,305 @@
+openapi: 3.0.3
+info:
+  title: Blinkut Flash Sale — Zero-Oversell Inventory Management API
+  version: 1.0.0
+  description: |
+    Distributed flash-sale commerce API engineered for ZERO overselling across
+    500 dark stores using PostgreSQL atomic conditional updates, Redis spike
+    protection & waiting room, Redpanda (Kafka) transactional outbox, and an
+    orchestrated Checkout Saga with HMAC-SHA256 signed payment webhooks.
+servers:
+  - url: http://localhost:3000
+    description: Local API Gateway
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  schemas:
+    ErrorResponse:
+      type: object
+      properties:
+        error:
+          type: string
+        code:
+          type: string
+        correlation_id:
+          type: string
+paths:
+  /health:
+    get:
+      summary: Gateway liveness check
+      responses:
+        '200':
+          description: Service healthy
+  /api/auth/guest:
+    post:
+      summary: Issue a guest shopper JWT for the frontend UI
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+      responses:
+        '201':
+          description: Guest user & JWT created
+  /api/stores:
+    get:
+      summary: List Blinkut dark stores
+      parameters:
+        - in: query
+          name: limit
+          schema:
+            type: integer
+            default: 50
+        - in: query
+          name: offset
+          schema:
+            type: integer
+            default: 0
+        - in: query
+          name: search
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Paginated store list
+  /api/stores/{storeId}/products:
+    get:
+      summary: Get store product listing (CQRS read model + Redis cache)
+      parameters:
+        - in: path
+          name: storeId
+          required: true
+          schema:
+            type: string
+          example: store_1
+      responses:
+        '200':
+          description: Product catalog with cached stock snapshot
+        '404':
+          description: Store not found
+        '503':
+          description: Catalog unavailable
+  /api/cart/reserve:
+    post:
+      summary: Atomically reserve stock for a store product
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [store_id, product_id, qty]
+              properties:
+                store_id:
+                  type: string
+                  example: store_1
+                product_id:
+                  type: string
+                  example: product_1
+                qty:
+                  type: integer
+                  minimum: 1
+                  example: 2
+      responses:
+        '201':
+          description: Reservation created atomically
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  reservation_id:
+                    type: string
+                  store_id:
+                    type: string
+                  product_id:
+                    type: string
+                  qty:
+                    type: integer
+                  status:
+                    type: string
+                    enum: [ACTIVE]
+                  expires_at:
+                    type: string
+                    format: date-time
+        '401':
+          description: Unauthorized
+        '409':
+          description: Sold out / insufficient stock
+        '429':
+          description: Rate limited, waiting room active, or load shedding (Retry-After header set)
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+  /api/checkout:
+    post:
+      summary: Create order and start Checkout Saga (requires Idempotency-Key)
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema:
+            type: string
+          example: idem_order_abc123
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reservation_id]
+              properties:
+                reservation_id:
+                  type: string
+      responses:
+        '201':
+          description: Order created (PAYMENT_PENDING or idempotent replay)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: string
+                  status:
+                    type: string
+                    enum: [PENDING, PAYMENT_PENDING, CONFIRMED, CANCELLED]
+        '400':
+          description: Missing Idempotency-Key or invalid payload
+        '409':
+          description: Reservation not active or already checked out
+        '422':
+          description: Idempotency-Key reused with different request payload
+  /api/payments/webhook:
+    post:
+      summary: Signed payment provider webhook (HMAC-SHA256)
+      description: |
+        Verifies `X-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256>`.
+        Signed message must be `<t>.<raw request body>` using `PAYMENT_WEBHOOK_SECRET`.
+      parameters:
+        - in: header
+          name: X-Signature
+          required: true
+          schema:
+            type: string
+          example: t=1700000000,v1=deadbeef...
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                event:
+                  type: string
+                  example: PaymentSucceeded
+                order_id:
+                  type: string
+                payment_id:
+                  type: string
+                reservation_id:
+                  type: string
+                reason:
+                  type: string
+      responses:
+        '200':
+          description: Webhook verified and processed idempotently
+        '401':
+          description: Missing, stale, or invalid HMAC-SHA256 signature
+  /api/orders/{id}:
+    get:
+      summary: Get order details and Saga status
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Order details (status is CONFIRMED once payment succeeds and inventory is confirmed)
+        '403':
+          description: Forbidden
+        '404':
+          description: Order not found
+  /api/orders:
+    get:
+      summary: List orders for authenticated user
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: User orders
+  /api/notifications:
+    get:
+      summary: List order notifications for authenticated user
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Notification list
+  /api/audit/oversell:
+    get:
+      summary: Live PostgreSQL zero-oversell invariant audit
+      responses:
+        '200':
+          description: Audit summary proving oversold_sku_count == 0 and negative_stock_count == 0
+  /api/aiops/ask:
+    post:
+      summary: Query AI Ops assistant against live Prometheus metrics and JSONL logs
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [question]
+              properties:
+                question:
+                  type: string
+                  example: Why did checkout errors spike at 20:03?
+      responses:
+        '200':
+          description: Grounded incident analysis with raw evidence
+  /api/eval/setup:
+    post:
+      summary: Automated evaluation hook (enabled only when ENABLE_EVAL_ENDPOINTS=true)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [store_id, product_id, stock, users]
+              properties:
+                store_id:
+                  type: string
+                  example: store_1
+                product_id:
+                  type: string
+                  example: product_1
+                stock:
+                  type: integer
+                  example: 10
+                users:
+                  type: integer
+                  example: 5
+      responses:
+        '200':
+          description: Deterministic stock reset completed and JWTs issued
+        '404':
+          description: Evaluation endpoints disabled

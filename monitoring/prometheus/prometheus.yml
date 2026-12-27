@@ -1,0 +1,26 @@
+global:
+  scrape_interval: 5s
+  evaluation_interval: 5s
+
+scrape_configs:
+  - job_name: api-gateway
+    static_configs:
+      - targets: ['api-gateway:3000']
+  - job_name: catalog-service
+    static_configs:
+      - targets: ['catalog-service:3001']
+  - job_name: inventory-service
+    static_configs:
+      - targets: ['inventory-service:3002']
+  - job_name: checkout-service
+    static_configs:
+      - targets: ['checkout-service:3003']
+  - job_name: payment-service
+    static_configs:
+      - targets: ['payment-service:3004']
+  - job_name: notification-worker
+    static_configs:
+      - targets: ['notification-worker:3005']
+  - job_name: ai-ops
+    static_configs:
+      - targets: ['ai-ops:3006']
